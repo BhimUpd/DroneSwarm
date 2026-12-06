@@ -148,6 +148,20 @@ Read these before quoting numbers from the paper.
 - **Simulator, not AirSim.** All flights run in our own numpy point-mass simulator (5 m/s top speed, 1.5 m minimum separation). There is no real-drone or AirSim code.
 - **The web page is fixed at 100 drones.**
 
+## Demo
+
+**1. Upload an image.** The backend turns it into a clean mask.
+
+![Upload an image](docs/images/apple.png)
+
+**2. The drones take off.** Each drone is assigned a target (Hungarian algorithm) and flies there with ORCA collision avoidance.
+
+![Drones in flight](docs/images/start_to_fly.png)
+
+**3. The formation is complete.** The pink dots (Targets: On) show where each drone was meant to end up.
+
+![Final formation](docs/images/result.png)
+
 ## Contributing
 
 Open an issue or pull request. Good places to start:
