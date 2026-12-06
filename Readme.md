@@ -165,7 +165,6 @@ Read these before quoting numbers from the paper.
 **4. The drone movement.** 
 
 [▶ Watch: Movement of Drones from Initial to Target Positions](docs/videos/drone_swarm.mp4)
-https://github-production-user-asset-6210df.s3.amazonaws.com/180526354/731333753-77d039d6-da47-402f-bec5-830d2cfff620.mp4?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAVCODYLSA53PQK4ZA%2F20261206%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20261206T105540Z&X-Amz-Expires=300&X-Amz-Signature=a7b0394d333d52aac0f61dbe0de621485b532c0f9574ca7e85aa6f32a286f59a&X-Amz-SignedHeaders=host&response-content-type=video%2Fmp4
 
 ## Contributing
 
