@@ -1,0 +1,490 @@
+<title>Drone Light Show</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500&family=Space+Grotesk:wght@500;600&display=swap">
+<style>
+/* Layout: one-screen viewer. Header with title and live readout, a full-bleed night-sky stage, controls underneath.
+   Single dark look by choice: the page is a night scene. */
+:root {
+  --bg: #060912;
+  --sky-low: #1b2547;
+  --sky-mid: #0b1126;
+  --sky-high: #050710;
+  --surface: #0e1527;
+  --surface-2: #18223d;
+  --line: #27335a;
+  --fg: #e9edf7;
+  --muted: #94a1c0;
+  --accent: #ffb454;
+  --accent-ink: #1b1204;
+  --cool: #7fd9ff;
+  --flight: #ffe7bf;
+  --pad: #2c3a66;
+  --font-display: "Space Grotesk", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-body: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  color-scheme: dark;
+}
+html, body { height: 100%; overflow: hidden; }
+body { background: var(--bg); color: var(--fg); font: 400 14px/1.45 var(--font-body); }
+#app { height: 100%; display: flex; flex-direction: column; }
+.band { background: var(--surface); }
+.top { border-bottom: 1px solid var(--line); }
+.controls { border-top: 1px solid var(--line); }
+.wrap {
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+}
+.inner { padding-block: 12px; display: flex; gap: 12px 32px; justify-content: space-between; align-items: flex-end; flex-wrap: wrap; }
+.title { min-width: 0; flex: 1 1 320px; }
+h1 { margin: 0; font: 600 22px/1.15 var(--font-display); letter-spacing: -0.01em; text-wrap: balance; }
+.sub { margin: 4px 0 0; color: var(--muted); max-width: 62ch; }
+.hud { margin: 0; display: flex; gap: 24px; }
+.hud div { display: flex; flex-direction: column-reverse; gap: 2px; }
+.hud dt { color: var(--muted); font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; }
+.hud dd { margin: 0; font: 500 22px/1 var(--font-display); font-variant-numeric: tabular-nums; }
+.stage {
+  position: relative; flex: 1; min-height: 0;
+  background: radial-gradient(130% 90% at 50% 105%, var(--sky-low) 0%, var(--sky-mid) 48%, var(--sky-high) 100%);
+}
+canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
+canvas:active { cursor: grabbing; }
+#msg { position: absolute; inset: 0; display: grid; place-items: center; padding: 24px; text-align: center; color: var(--muted); }
+.rows { display: flex; flex-direction: column; gap: 10px; }
+.row { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; }
+.group { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-width: 0; }
+.label { color: var(--muted); font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; margin-right: 2px; }
+.opt {
+  background: transparent; color: var(--muted); border: 1px solid var(--line); border-radius: 6px;
+  padding: 7px 12px; font: 500 13px/1 var(--font-body); cursor: pointer;
+}
+.opt:hover { color: var(--fg); border-color: var(--muted); }
+.opt[aria-checked="true"], .opt[aria-pressed="true"] { background: var(--surface-2); color: var(--fg); border-color: var(--muted); }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.play {
+  background: var(--accent); color: var(--accent-ink); border: 0; border-radius: 6px; width: 92px; padding: 9px 0;
+  font: 600 13px/1 var(--font-body); cursor: pointer;
+}
+.play:hover { filter: brightness(1.08); }
+.timeline { display: flex; gap: 12px; align-items: center; width: 100%; }
+#scrub { flex: 1; min-width: 0; accent-color: var(--accent); }
+#clock { font: 500 13px var(--font-body); font-variant-numeric: tabular-nums; color: var(--muted); min-width: 92px; text-align: right; }
+.note { margin: 0; color: var(--muted); font-size: 12px; }
+@media (max-width: 520px) {
+  h1 { font-size: 19px; }
+  .hud { gap: 18px; }
+  .hud dd { font-size: 18px; }
+}
+</style>
+
+<div id="app">
+  <header class="band top">
+    <div class="wrap inner">
+      <div class="title">
+        <h1>Drone Light Show</h1>
+        <p class="sub" id="sub">Loading flight data…</p>
+      </div>
+      <dl class="hud" aria-live="off">
+        <div><dt>Time</dt><dd id="hTime">0.0 s</dd></div>
+        <div><dt>In position</dt><dd id="hArr">0 / 0</dd></div>
+        <div><dt>Contacts &lt; 1.5 m</dt><dd id="hCol">0</dd></div>
+      </dl>
+    </div>
+  </header>
+
+  <main class="stage" id="stage">
+    <canvas id="gl" aria-label="3D view of the drone swarm taking off and forming a shape" role="img"></canvas>
+    <div id="msg" hidden></div>
+  </main>
+
+  <section class="band controls" aria-label="Playback and view controls">
+    <div class="wrap inner">
+      <div class="rows" style="flex:1 1 100%">
+        <div class="row">
+          <div class="group" id="shapes" role="radiogroup" aria-label="Shape"><span class="label">Shape</span></div>
+        </div>
+        <div class="row" id="uploadRow">
+          <div class="group"><span class="label">Your image</span>
+            <input id="file" type="file" accept="image/*" hidden>
+            <button class="opt" id="pick" type="button">Choose image</button>
+            <img id="prev" alt="Mask the backend extracted from your image" hidden width="32" height="32" style="border:1px solid var(--line);border-radius:4px;background:#000">
+          </div>
+          <div class="group" id="ctrls" role="radiogroup" aria-label="Controller"><span class="label">Controller</span>
+            <button class="opt" type="button" role="radio" data-ctrl="orca" aria-checked="true">ORCA only</button>
+            <button class="opt" type="button" role="radio" data-ctrl="qmix" aria-checked="false">QMIX + ORCA (experimental)</button>
+          </div>
+          <div class="group" id="srcs" role="radiogroup" aria-label="Targets from"><span class="label">Targets from</span>
+            <button class="opt" type="button" role="radio" data-src="mask" aria-checked="true">Image mask</button>
+            <button class="opt" type="button" role="radio" data-src="encoder" aria-checked="false">Encoder</button>
+          </div>
+          <div class="group"><span class="label">Fill shape</span>
+            <button class="opt" id="fill" type="button" aria-pressed="false">Off</button>
+          </div>
+          <div class="group"><button class="play" id="gen" type="button" disabled>Fly it</button><span class="note" id="gstat" role="status"></span></div>
+        </div>
+        <div class="timeline">
+          <button class="play" id="play" type="button">Pause</button>
+          <input id="scrub" type="range" min="0" max="1" step="0.01" value="0" aria-label="Time in the flight">
+          <span id="clock">0.0 / 0.0 s</span>
+        </div>
+        <div class="row">
+          <div class="group" id="modes" role="radiogroup" aria-label="Drone look"><span class="label">Look</span>
+            <button class="opt" type="button" role="radio" data-mode="sphere" aria-checked="true">Sphere</button>
+            <button class="opt" type="button" role="radio" data-mode="drone" aria-checked="false">Drone</button>
+          </div>
+          <div class="group"><span class="label">Targets</span>
+            <button class="opt" id="tgt" type="button" aria-pressed="false">Off</button>
+          </div>
+          <div class="group"><span class="label">Trails</span>
+            <button class="opt" id="trails" type="button" aria-pressed="true">On</button>
+          </div>
+          <div class="group" id="speeds" role="radiogroup" aria-label="Speed"><span class="label">Speed</span>
+            <button class="opt" type="button" role="radio" data-speed="0.5" aria-checked="false">0.5×</button>
+            <button class="opt" type="button" role="radio" data-speed="1" aria-checked="true">1×</button>
+            <button class="opt" type="button" role="radio" data-speed="2" aria-checked="false">2×</button>
+          </div>
+          <div class="group"><button class="opt" id="reset" type="button">Reset view</button></div>
+        </div>
+        <p class="note">Flights come from our swarm simulator: Hungarian target assignment, ORCA collision avoidance, 1.5 m minimum separation, 5 m/s top speed. Drag to orbit, scroll or pinch to zoom.</p>
+      </div>
+    </div>
+  </section>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+(async function () {
+  const $ = (id) => document.getElementById(id);
+  const css = getComputedStyle(document.documentElement);
+  const token = (n) => css.getPropertyValue(n).trim();
+  const msg = $('msg');
+  const fail = (text) => { msg.hidden = false; msg.textContent = text; $('sub').textContent = 'Flight data unavailable.'; };
+
+  if (!window.THREE) { fail('The 3D library did not load. Check your connection and reload the page.'); return; }
+  let DATA;
+  try {
+    const res = await fetch('data.json');
+    if (!res.ok) throw new Error(res.status);
+    DATA = await res.json();
+  } catch (e) {
+    fail('Could not load data.json. If you opened this file directly, serve the folder first (python -m http.server) and open it over http.');
+    return;
+  }
+
+  const THREE = window.THREE;
+  const N = DATA.n, DT = DATA.dt, HOLD = 6;
+  const PHRASE = { 'Star': 'a star', 'Heart': 'a heart', 'Crescent': 'a crescent', 'Nepal flag': 'the flag of Nepal', 'Person': 'a person' };
+  const hex = (n) => new THREE.Color(token(n));
+  const accent = hex('--accent'), cool = hex('--cool'), flight = hex('--flight');
+
+  /* ---------- data: decimetres, world (x, y depth, z up) -> three (x, z up, -y) in metres ---------- */
+  const toShape = (s) => {
+    const F = s.frames.length;
+    const fr = new Float32Array(F * N * 3);
+    for (let f = 0; f < F; f++) {
+      const d = s.frames[f];
+      for (let i = 0; i < N; i++) {
+        const o = (f * N + i) * 3;
+        fr[o] = d[i * 3] / 10; fr[o + 1] = d[i * 3 + 2] / 10; fr[o + 2] = -d[i * 3 + 1] / 10;
+      }
+    }
+    const tg = new Float32Array(N * 3);
+    let minX = 1e9, maxX = -1e9;
+    for (let i = 0; i < N; i++) {
+      tg[i * 3] = s.targets[i * 3] / 10; tg[i * 3 + 1] = s.targets[i * 3 + 2] / 10; tg[i * 3 + 2] = -s.targets[i * 3 + 1] / 10;
+      minX = Math.min(minX, tg[i * 3]); maxX = Math.max(maxX, tg[i * 3]);
+    }
+    // final light colour: amber on one side of the picture to cool white-blue on the other
+    const fin = new Float32Array(N * 3), c = new THREE.Color();
+    for (let i = 0; i < N; i++) {
+      const u = (tg[i * 3] - minX) / Math.max(maxX - minX, 1e-6);
+      c.copy(accent).lerp(cool, Math.min(1, Math.max(0, u)));
+      fin[i * 3] = c.r; fin[i * 3 + 1] = c.g; fin[i * 3 + 2] = c.b;
+    }
+    return { name: s.name, F, fr, tg, fin, col: s.col, metrics: s.metrics, end: (F - 1) * DT + HOLD };
+  };
+  const shapes = DATA.shapes.map(toShape);
+
+  function posAt(sh, t, out) {                       // Catmull-Rom through the 0.4 s samples
+    const F = sh.F, fr = sh.fr, S = N * 3;
+    const x = Math.min(Math.max(t, 0) / DT, F - 1);
+    let i = Math.floor(x); if (i >= F - 1) i = F - 2; if (i < 0) i = 0;
+    const u = x - i, u2 = u * u, u3 = u2 * u;
+    const a = Math.max(i - 1, 0) * S, b = i * S, c = Math.min(i + 1, F - 1) * S, d = Math.min(i + 2, F - 1) * S;
+    for (let j = 0; j < S; j++) {
+      const p0 = fr[a + j], p1 = fr[b + j], p2 = fr[c + j], p3 = fr[d + j];
+      out[j] = 0.5 * (2 * p1 + (-p0 + p2) * u + (2 * p0 - 5 * p1 + 4 * p2 - p3) * u2 + (-p0 + 3 * p1 - 3 * p2 + p3) * u3);
+    }
+  }
+
+  /* ---------- scene ---------- */
+  const canvas = $('gl');
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+  renderer.setClearColor(0x000000, 0);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(45, 1, 0.5, 2000);
+
+  const radial = (size, stops) => {
+    const cv = document.createElement('canvas'); cv.width = cv.height = size;
+    const g = cv.getContext('2d'), gr = g.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+    stops.forEach(([p, col]) => gr.addColorStop(p, col));
+    g.fillStyle = gr; g.fillRect(0, 0, size, size);
+    return new THREE.CanvasTexture(cv);
+  };
+  const glowTex = radial(64, [[0, 'rgba(255,255,255,1)'], [0.22, 'rgba(255,255,255,0.55)'], [1, 'rgba(255,255,255,0)']]);
+
+  // ground: soft pad, grid, and a marker where every drone starts
+  const pad = new THREE.Mesh(new THREE.PlaneGeometry(420, 420),
+    new THREE.MeshBasicMaterial({ map: radial(256, [[0, 'rgba(70,92,160,0.55)'], [0.55, 'rgba(40,56,110,0.22)'], [1, 'rgba(20,30,70,0)']]), transparent: true, depthWrite: false }));
+  pad.rotation.x = -Math.PI / 2; scene.add(pad);
+  const grid = new THREE.GridHelper(240, 48, new THREE.Color(token('--pad')), new THREE.Color(token('--pad')));
+  grid.material.transparent = true; grid.material.opacity = 0.35; grid.material.depthWrite = false; grid.position.y = 0.02; scene.add(grid);
+  const markers = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.9, 0.9, 0.05, 20), new THREE.MeshBasicMaterial({ color: new THREE.Color(token('--pad')).multiplyScalar(1.8) }), N);
+  { const m = new THREE.Matrix4(), f0 = shapes[0].fr; for (let i = 0; i < N; i++) { m.makeTranslation(f0[i * 3], 0.04, f0[i * 3 + 2]); markers.setMatrixAt(i, m); } }
+  scene.add(markers);
+
+  // stars
+  { const n = 450, p = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) {
+      const az = Math.random() * Math.PI * 2, el = Math.asin(0.04 + Math.random() * 0.96), r = 700;
+      p[i * 3] = r * Math.cos(el) * Math.cos(az); p[i * 3 + 1] = r * Math.sin(el); p[i * 3 + 2] = r * Math.cos(el) * Math.sin(az);
+    }
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(p, 3));
+    scene.add(new THREE.Points(g, new THREE.PointsMaterial({ color: 0xcfd8ff, size: 1.6, sizeAttenuation: false, transparent: true, opacity: 0.75, fog: false })));
+  }
+  scene.add(new THREE.AmbientLight(0x8d9ccf, 0.75));
+  const moon = new THREE.DirectionalLight(0xc3d2ff, 1.0); moon.position.set(-40, 80, 60); scene.add(moon);
+
+  // drones: sphere look
+  const dyn = THREE.DynamicDrawUsage;
+  const sphere = new THREE.InstancedMesh(new THREE.SphereGeometry(0.55, 18, 14), new THREE.MeshBasicMaterial({ color: 0xffffff }), N);
+  sphere.instanceMatrix.setUsage(dyn); sphere.frustumCulled = false; scene.add(sphere);
+
+  // drones: quadcopter look (body, two arms, four blades, one light underneath)
+  const std = (color, extra) => new THREE.MeshStandardMaterial(Object.assign({ color, roughness: 0.55, metalness: 0.25 }, extra || {}));
+  const inst = (geo, mat) => { const m = new THREE.InstancedMesh(geo, mat, N); m.instanceMatrix.setUsage(dyn); m.frustumCulled = false; m.visible = false; scene.add(m); return m; };
+  const body = inst(new THREE.BoxGeometry(0.9, 0.24, 0.9), std(0xb4bdd6));
+  const arm1 = inst(new THREE.BoxGeometry(2.5, 0.08, 0.14), std(0x8f99b8));
+  const arm2 = inst(new THREE.BoxGeometry(2.5, 0.08, 0.14), std(0x8f99b8));
+  const blades = [0, 1, 2, 3].map(() => inst(new THREE.BoxGeometry(1.25, 0.03, 0.1), std(0x6c7799, { transparent: true, opacity: 0.85 })));
+  const led = inst(new THREE.SphereGeometry(0.22, 12, 10), new THREE.MeshBasicMaterial({ color: 0xffffff }));
+  const parts = [body, arm1, arm2, ...blades, led];
+  const corner = [[0.88, 0.88], [-0.88, 0.88], [-0.88, -0.88], [0.88, -0.88]];
+
+  // light: halo around each drone and a pool of light on the ground beneath it
+  const glowMat = (size) => new THREE.PointsMaterial({ size, map: glowTex, vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending });
+  const mkPoints = (size) => {
+    const pos = new Float32Array(N * 3), col = new Float32Array(N * 3), g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3).setUsage(dyn)); g.setAttribute('color', new THREE.BufferAttribute(col, 3).setUsage(dyn));
+    const p = new THREE.Points(g, glowMat(size)); p.frustumCulled = false; scene.add(p);
+    return { pos, col, g };
+  };
+  const halo = mkPoints(5.5), pool = mkPoints(9);
+
+  // trails (stateless: sampled from the timeline, so scrubbing works)
+  const K = 14, TS = 0.22, SEG = N * (K - 1);
+  const tPos = new Float32Array(SEG * 6), tCol = new Float32Array(SEG * 6), tg = new THREE.BufferGeometry();
+  tg.setAttribute('position', new THREE.BufferAttribute(tPos, 3).setUsage(dyn)); tg.setAttribute('color', new THREE.BufferAttribute(tCol, 3).setUsage(dyn));
+  const trailMesh = new THREE.LineSegments(tg, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+  trailMesh.frustumCulled = false; scene.add(trailMesh);
+  // target formation (diagnostic): where the encoder / mask told each drone to go
+  const tgtG = new THREE.BufferGeometry(); tgtG.setAttribute('position', new THREE.BufferAttribute(new Float32Array(N * 3), 3).setUsage(dyn));
+  const tgtPts = new THREE.Points(tgtG, new THREE.PointsMaterial({ color: 0xff5d8f, size: 7, sizeAttenuation: false, transparent: true, opacity: 0.95, depthTest: false }));
+  tgtPts.frustumCulled = false; tgtPts.visible = false; tgtPts.renderOrder = 5; scene.add(tgtPts);
+  const hist = Array.from({ length: K }, () => new Float32Array(N * 3));
+
+  /* ---------- camera: drag to orbit, scroll / pinch to zoom ---------- */
+  const cam = { az: 0, pol: 1.36, r: 110, target: new THREE.Vector3(0, 16, 0) };
+  let userZoomed = false;
+  const fitRadius = () => Math.min(420, Math.max(105, 66 / (Math.tan(camera.fov * Math.PI / 360) * Math.max(camera.aspect, 0.3))));
+  function applyCam() {
+    cam.pol = Math.min(1.52, Math.max(0.25, cam.pol)); cam.r = Math.min(420, Math.max(30, cam.r));
+    const s = Math.sin(cam.pol);
+    camera.position.set(cam.target.x + cam.r * s * Math.sin(cam.az), cam.target.y + cam.r * Math.cos(cam.pol), cam.target.z + cam.r * s * Math.cos(cam.az));
+    camera.lookAt(cam.target);
+  }
+  const pointers = new Map(); let pinch = 0;
+  canvas.addEventListener('pointerdown', (e) => { canvas.setPointerCapture(e.pointerId); pointers.set(e.pointerId, [e.clientX, e.clientY]); pinch = 0; });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!pointers.has(e.pointerId)) return;
+    const prev = pointers.get(e.pointerId); pointers.set(e.pointerId, [e.clientX, e.clientY]);
+    if (pointers.size === 1) { cam.az -= (e.clientX - prev[0]) * 0.006; cam.pol -= (e.clientY - prev[1]) * 0.006; }
+    else if (pointers.size === 2) {
+      const [a, b] = [...pointers.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+      if (pinch) { cam.r *= pinch / d; userZoomed = true; } pinch = d;
+    }
+    applyCam();
+  });
+  const up = (e) => { pointers.delete(e.pointerId); pinch = 0; };
+  canvas.addEventListener('pointerup', up); canvas.addEventListener('pointercancel', up);
+  canvas.addEventListener('wheel', (e) => { e.preventDefault(); cam.r *= Math.exp(e.deltaY * 0.001); userZoomed = true; applyCam(); }, { passive: false });
+  function resetView() { cam.az = 0; cam.pol = 1.36; userZoomed = false; cam.r = fitRadius(); applyCam(); }
+
+  const stage = $('stage');
+  new ResizeObserver(() => {
+    const w = Math.max(stage.clientWidth, 1), h = Math.max(stage.clientHeight, 1);
+    renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix();
+    if (!userZoomed) cam.r = fitRadius();
+    applyCam();
+  }).observe(stage);
+
+  /* ---------- state and UI ---------- */
+  let si = 0, sh = shapes[0], t = 0, playing = true, speed = 1, mode = 'sphere', trails = true;
+  const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const cur = new Float32Array(N * 3), ahead = new Float32Array(N * 3), behind = new Float32Array(N * 3), rgb = new Float32Array(N * 3);
+  const FL = [flight.r, flight.g, flight.b];
+
+  const shapeBox = $('shapes');
+  function addShapeButton(s, i) {
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'opt'; b.setAttribute('role', 'radio');
+    b.setAttribute('aria-checked', String(i === 0)); b.textContent = s.name; b.addEventListener('click', () => selectShape(i)); shapeBox.appendChild(b);
+  }
+  shapes.forEach(addShapeButton);
+  function radio(box, attr, value) { box.querySelectorAll('[role="radio"]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset[attr] === String(value)))); }
+  function setPlayLabel() { $('play').textContent = playing ? 'Pause' : (t >= sh.end - 1e-6 ? 'Replay' : 'Play'); }
+  function selectShape(i) {
+    si = i; sh = shapes[i]; t = 0; playing = !reduce;
+    if (reduce) t = sh.end - HOLD;
+    shapeBox.querySelectorAll('[role="radio"]').forEach((b, k) => b.setAttribute('aria-checked', String(k === i)));
+    $('scrub').max = sh.end; $('sub').textContent = sh.info || `${N} drones lift off from a ground grid and fly into ${PHRASE[sh.name] || sh.name}.`;
+    setPlayLabel();
+  }
+  $('play').addEventListener('click', () => { if (!playing && t >= sh.end - 1e-6) t = 0; playing = !playing; setPlayLabel(); });
+  $('scrub').addEventListener('input', (e) => { t = +e.target.value; playing = false; setPlayLabel(); });
+  $('modes').addEventListener('click', (e) => { const b = e.target.closest('[data-mode]'); if (!b) return; mode = b.dataset.mode; radio($('modes'), 'mode', mode); });
+  $('speeds').addEventListener('click', (e) => { const b = e.target.closest('[data-speed]'); if (!b) return; speed = +b.dataset.speed; radio($('speeds'), 'speed', speed); });
+  $('trails').addEventListener('click', (e) => { trails = !trails; e.currentTarget.setAttribute('aria-pressed', String(trails)); e.currentTarget.textContent = trails ? 'On' : 'Off'; });
+  $('tgt').addEventListener('click', (e) => { tgtPts.visible = !tgtPts.visible; e.currentTarget.setAttribute('aria-pressed', String(tgtPts.visible)); e.currentTarget.textContent = tgtPts.visible ? 'On' : 'Off'; });
+  $('reset').addEventListener('click', resetView);
+  canvas.addEventListener('dblclick', resetView);
+  window.addEventListener('keydown', (e) => { if (e.code === 'Space' && !/^(INPUT|BUTTON)$/.test(e.target.tagName)) { e.preventDefault(); $('play').click(); } });
+
+  /* ---------- per-frame update ---------- */
+  const M = new THREE.Matrix4(), base = new THREE.Matrix4(), Mp = new THREE.Matrix4(), Mr = new THREE.Matrix4(), Mo = new THREE.Matrix4(), Mb = new THREE.Matrix4();
+  const E = new THREE.Euler(), tc = new THREE.Color(), S = 1.5;
+  const L1 = new THREE.Matrix4().makeRotationY(Math.PI / 4), L2 = new THREE.Matrix4().makeRotationY(-Math.PI / 4);
+  const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+  const smooth = (e0, e1, x) => { const k = clamp((x - e0) / (e1 - e0), 0, 1); return k * k * (3 - 2 * k); };
+
+  function update(time) {
+    posAt(sh, t, cur);
+    let arrived = 0;
+    for (let i = 0; i < N; i++) {
+      const o = i * 3, dx = cur[o] - sh.tg[o], dy = cur[o + 1] - sh.tg[o + 1], dz = cur[o + 2] - sh.tg[o + 2];
+      const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      if (d < 0.5) arrived++;
+      const k = smooth(4, 0.6, d);
+      for (let c = 0; c < 3; c++) rgb[o + c] = FL[c] + (sh.fin[o + c] - FL[c]) * k;
+      const pulse = k > 0.9 ? 0.88 + 0.12 * Math.sin(time * 2.2 + i * 1.7) : 1;
+      for (let c = 0; c < 3; c++) {
+        halo.col[o + c] = rgb[o + c] * pulse * 0.95;
+        pool.col[o + c] = rgb[o + c] * 0.7 / (1 + cur[o + 1] / 5);
+      }
+      halo.pos[o] = cur[o]; halo.pos[o + 1] = cur[o + 1]; halo.pos[o + 2] = cur[o + 2];
+      pool.pos[o] = cur[o]; pool.pos[o + 1] = 0.06; pool.pos[o + 2] = cur[o + 2];
+    }
+    halo.g.attributes.position.needsUpdate = halo.g.attributes.color.needsUpdate = true;
+    pool.g.attributes.position.needsUpdate = pool.g.attributes.color.needsUpdate = true;
+
+    sphere.visible = mode === 'sphere'; parts.forEach((p) => { p.visible = mode === 'drone'; });
+    if (mode === 'sphere') {
+      for (let i = 0; i < N; i++) {
+        M.makeTranslation(cur[i * 3], cur[i * 3 + 1], cur[i * 3 + 2]); sphere.setMatrixAt(i, M);
+        sphere.setColorAt(i, tc.setRGB(rgb[i * 3], rgb[i * 3 + 1], rgb[i * 3 + 2]));
+      }
+      sphere.instanceMatrix.needsUpdate = true; if (sphere.instanceColor) sphere.instanceColor.needsUpdate = true;
+    } else {
+      posAt(sh, t + 0.15, ahead); posAt(sh, t - 0.15, behind);
+      for (let i = 0; i < N; i++) {
+        const o = i * 3, vx = (ahead[o] - behind[o]) / 0.3, vz = (ahead[o + 2] - behind[o + 2]) / 0.3;
+        Mp.makeTranslation(cur[o], cur[o + 1], cur[o + 2]);
+        E.set(clamp(vz * 0.05, -0.35, 0.35), 0, clamp(-vx * 0.05, -0.35, 0.35)); Mr.makeRotationFromEuler(E);
+        base.multiplyMatrices(Mp, Mr).scale(new THREE.Vector3(S, S, S));
+        body.setMatrixAt(i, base);
+        arm1.setMatrixAt(i, M.multiplyMatrices(base, L1)); arm2.setMatrixAt(i, M.multiplyMatrices(base, L2));
+        for (let b = 0; b < 4; b++) {
+          Mo.makeTranslation(corner[b][0], 0.16, corner[b][1]);
+          Mb.makeRotationY(time * 38 * (b % 2 ? 1 : -1) + i);
+          blades[b].setMatrixAt(i, M.multiplyMatrices(base, Mo).multiply(Mb));
+        }
+        Mo.makeTranslation(0, -0.26, 0); led.setMatrixAt(i, M.multiplyMatrices(base, Mo));
+        led.setColorAt(i, tc.setRGB(rgb[o], rgb[o + 1], rgb[o + 2]));
+      }
+      parts.forEach((p) => { p.instanceMatrix.needsUpdate = true; });
+      if (led.instanceColor) led.instanceColor.needsUpdate = true;
+    }
+
+    tgtG.attributes.position.array.set(sh.tg); tgtG.attributes.position.needsUpdate = true;
+    trailMesh.visible = trails;
+    if (trails) {
+      for (let k = 0; k < K; k++) posAt(sh, t - k * TS, hist[k]);
+      let v = 0;
+      for (let k = 0; k < K - 1; k++) {
+        const fade = Math.pow(1 - k / K, 1.6) * 0.5;
+        for (let i = 0; i < N; i++, v += 6) {
+          const o = i * 3;
+          tPos[v] = hist[k][o]; tPos[v + 1] = hist[k][o + 1]; tPos[v + 2] = hist[k][o + 2];
+          tPos[v + 3] = hist[k + 1][o]; tPos[v + 4] = hist[k + 1][o + 1]; tPos[v + 5] = hist[k + 1][o + 2];
+          const f1 = fade, f2 = fade * 0.8;
+          tCol[v] = rgb[o] * f1; tCol[v + 1] = rgb[o + 1] * f1; tCol[v + 2] = rgb[o + 2] * f1;
+          tCol[v + 3] = rgb[o] * f2; tCol[v + 4] = rgb[o + 1] * f2; tCol[v + 5] = rgb[o + 2] * f2;
+        }
+      }
+      tg.attributes.position.needsUpdate = tg.attributes.color.needsUpdate = true;
+    }
+
+    const f = Math.min(Math.floor(t / DT), sh.F - 1);
+    $('hTime').textContent = `${Math.min(t, (sh.F - 1) * DT).toFixed(1)} s`;
+    $('hArr').textContent = `${arrived} / ${N}`;
+    $('hCol').textContent = String(sh.col[f]);
+    $('scrub').value = t; $('clock').textContent = `${t.toFixed(1)} / ${sh.end.toFixed(1)} s`;
+  }
+
+  /* ---------- upload: image -> backend -> new flight ---------- */
+  let src = 'mask', fillOn = false, ctrl = 'orca', picked = null, busy = false;
+  const API = 'api/fly';
+  $('pick').addEventListener('click', () => $('file').click());
+  $('file').addEventListener('change', (e) => {
+    picked = e.target.files[0] || null;
+    $('gen').disabled = !picked; $('gstat').textContent = picked ? picked.name : '';
+    if (picked) { const u = URL.createObjectURL(picked); $('prev').src = u; $('prev').hidden = false; }
+  });
+  $('ctrls').addEventListener('click', (e) => { const b = e.target.closest('[data-ctrl]'); if (!b) return; ctrl = b.dataset.ctrl; radio($('ctrls'), 'ctrl', ctrl); });
+  $('srcs').addEventListener('click', (e) => { const b = e.target.closest('[data-src]'); if (!b) return; src = b.dataset.src; radio($('srcs'), 'src', src); });
+  $('fill').addEventListener('click', (e) => { fillOn = !fillOn; e.currentTarget.setAttribute('aria-pressed', String(fillOn)); e.currentTarget.textContent = fillOn ? 'On' : 'Off'; });
+  $('gen').addEventListener('click', async () => {
+    if (!picked || busy) return;
+    busy = true; $('gen').disabled = true; $('gen').textContent = 'Working…'; $('gstat').textContent = 'Encoding, assigning, simulating…';
+    try {
+      const fd = new FormData(); fd.append('image', picked); fd.append('n', String(N)); fd.append('controller', ctrl); fd.append('source', src); fd.append('fill', String(fillOn));
+      const res = await fetch(API, { method: 'POST', body: fd });
+      if (!res.ok) { let d = ''; try { d = (await res.json()).detail; } catch (_) {} throw new Error(d || ('Server error ' + res.status)); }
+      const out = await res.json();
+      const s = toShape(out.shapes[0]); s.name = 'Yours';
+      const m = out.shapes[0].metrics;
+      s.info = `Your image: ${N} drones, ${out.controller === 'qmix' ? 'QMIX + ORCA' : 'ORCA only'}, targets from the ${out.source === 'encoder' ? 'trained encoder' : 'image mask (no encoder checkpoint)'}. ` +
+        `${Math.round(m.final_in_position * N)} / ${N} reached position, ${m.contacts} contacts.`;
+      const old = shapes.findIndex((x) => x.name === 'Yours');
+      if (old >= 0) { shapes[old] = s; } else { shapes.push(s); addShapeButton(s, shapes.length - 1); }
+      $('prev').src = out.preview; $('prev').hidden = false;
+      selectShape(old >= 0 ? old : shapes.length - 1);
+      $('gstat').textContent = out.controller !== ctrl ? 'No QMIX checkpoint on this machine (runs/qmix_orca_long/final.pt), so ORCA only was used.' : (src === 'encoder' && out.source !== 'encoder' ? 'No matching encoder checkpoint, used the image mask.' : '');
+    } catch (err) {
+      $('gstat').textContent = (err instanceof TypeError) ? 'Backend not reachable. Start it with: uvicorn server:app --port 8000' : err.message;
+    } finally { busy = false; $('gen').disabled = !picked; $('gen').textContent = 'Fly it'; }
+  });
+
+  let last = performance.now();
+  function frame(now) {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    if (playing) { t += dt * speed; if (t >= sh.end) { t = sh.end; playing = false; setPlayLabel(); } }
+    update(now / 1000);
+    renderer.render(scene, camera);
+    requestAnimationFrame(frame);
+  }
+  selectShape(0);
+  resetView();
+  requestAnimationFrame(frame);
+})();
+</script>

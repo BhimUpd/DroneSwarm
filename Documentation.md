@@ -1,0 +1,554 @@
+# Drone Swarm Display: Simple Implementation Guide
+
+Implementation of the paper *“Autonomous Conversion for the Generation of 3D Drone Swarm Displays Using Multi-Agent Reinforcement Learning and Deep Learning”* by Bhim Prasad Upadhaya.
+
+**Goal:** Take any 2D image and automatically convert it into 3D target positions for `N` drones. Then calculate safe flight paths so the drones can form that image without colliding with each other.
+
+---
+
+## 1. Pipeline
+
+```text
+2D input image
+      |
+      v
+Formation Encoder
+      |
+      v
+N target points in 3D (x, y, z)
+      |
+      v
+Assignment Solver
+      |
+      v
+Match each drone to one target
+      |
+      v
+MARL Controller + ORCA Safety Layer
+      |
+      v
+Collision-aware drone trajectories
+      |
+      v
+Final 3D drone display
+```
+
+| Stage | Files | Main libraries |
+|---|---|---|
+| 1. Convert image into 3D points | `data/make_dataset.py`, `models/encoder.py`, `losses.py`, `train_encoder.py` | PyTorch, OpenCV, Pillow |
+| 2. Match drones to target points | `assign.py` | SciPy |
+| 3. Simulate drone movement | `sim/swarm_env.py` | Gymnasium, NumPy |
+| 4. Avoid collisions | `sim/orca.py` | ORCA/RVO2 or a custom 3D implementation |
+| 5. Train the drone controller | `train_qmix.py` | PyTorch, MARL framework |
+
+---
+
+## 2. Project layout
+
+Create the following folder structure for the project.
+
+```text
+drone_swarm/
+├── data/
+│   └── make_dataset.py
+├── models/
+│   └── encoder.py
+├── losses.py
+├── assign.py
+├── sim/
+│   ├── swarm_env.py
+│   └── orca.py
+├── train_encoder.py
+└── train_qmix.py
+```
+
+Later, we can add files for testing, evaluation, baseline methods, and AirSim integration.
+
+---
+
+## 3. File-by-file implementation
+
+### 3.1 `data/make_dataset.py` — Create training data
+
+**Purpose:** Create examples that teach the neural network how to convert a 2D image into 3D points.
+
+The paper describes a dataset of 5,000 image and point-cloud pairs across five classes:
+
+- Geometric shapes
+- Country flags
+- Religious symbols
+- Text
+- Human silhouettes
+
+**What we will do:**
+
+1. Draw simple images using OpenCV or Pillow. Examples include circles, stars, flags, letters, and human shapes.
+2. Convert each image into a black-and-white mask. The mask tells us which pixels belong to the shape.
+3. Select `N` points from the shape. Each point has an `x` and `y` position.
+4. Calculate a depth value `z` for every point. For example, `cv2.distanceTransform()` can give larger depth values near the centre, making the shape bulge outward.
+5. Combine the coordinates into 3D points: `(x, y, z)`.
+6. Normalize the coordinates so that they fall within `[-1, 1]`.
+7. Save the data and divide it into training, validation, and testing sets.
+
+**Expected output:**
+
+```python
+images : (M, H, W, 3)  # RGB images
+points : (M, N, 3)     # 3D points
+```
+
+Here:
+
+- `M` = number of examples
+- `H` = image height
+- `W` = image width
+- `N` = number of drone target points
+- `3` = x, y, and z coordinates
+
+The images use `uint8`, and the points use `float32`.
+
+**Important note:** The paper describes generating 3D point clouds and projecting them into 2D images. Our simpler approach starts with a 2D image and creates 3D points from it. This is a difference from the paper and should be mentioned in the research report.
+
+**Done when:** The script creates the dataset and displays 10 random examples, each showing the original image and its corresponding 3D point cloud.
+
+---
+
+### 3.2 `models/encoder.py` — Formation encoder
+
+**Purpose:** Build a neural network that takes an image as input and predicts the target positions of all drones.
+
+We call this network the formation encoder, represented by `f_theta`.
+
+**What we will do:**
+
+1. Use ResNet-50, a CNN that can extract useful features from images.
+2. Start with ImageNet-pretrained weights so that the model already has basic image-recognition knowledge.
+3. Add a fully connected output layer.
+4. Make the output contain `N × 3` numbers.
+5. Use `tanh` to keep the predicted coordinates within `[-1, 1]`.
+6. Reshape the output into `N` points, each containing `x, y, z`.
+
+For example, if we use 100 drones, the model produces 100 target points.
+
+**Interface:**
+
+```python
+model = FormationEncoder(n_points=100)
+
+points = model(images)
+# Input:  (B, 3, H, W)
+# Output: (B, 100, 3)
+```
+
+Here, `B` is the number of images processed together.
+
+**Converting to real distances:** The encoder produces normalized points. We later scale them to the required physical display size, such as a 5 m or 25 m wide formation. The exact scaling depends on the chosen coordinate system and flight area.
+
+**Done when:** The model runs without errors and produces the correct output shape for `N = 50`, `100`, and `200`.
+
+---
+
+### 3.3 `losses.py` — Chamfer distance
+
+**Purpose:** Measure how close the predicted 3D points are to the correct 3D points.
+
+During training, the encoder predicts points from an image. We compare these points with the ground-truth points generated by our dataset.
+
+We use **Chamfer distance** because the order of points does not matter. The first predicted point does not need to match the first ground-truth point.
+
+The formula is:
+
+\[
+\begin{aligned}
+CD(P,G)={}&\frac{1}{|P|}\sum_{p\in P}\min_{g\in G}\|p-g\|^2\\
+&+\frac{1}{|G|}\sum_{g\in G}\min_{p\in P}\|g-p\|^2
+\end{aligned}
+\]
+
+Where:
+
+- `P` = predicted point cloud
+- `G` = ground-truth point cloud
+- `||p - g||²` = squared distance between two points
+
+The first part checks whether every predicted point is close to a real target point. The second part checks whether every real target point has a nearby prediction.
+
+**What we will do:**
+
+- Implement `chamfer(pred, gt)` using PyTorch and `torch.cdist`.
+- Calculate the minimum distance from each point to the other point cloud.
+- Average the distances in both directions and add them together.
+- Use this value as the training loss.
+
+**Done when:**
+
+- Comparing a point cloud with itself gives a loss of zero, or approximately zero due to floating-point calculations.
+- Shuffling the order of the points does not change the loss.
+- The function passes unit tests.
+
+We can also add formation fidelity (FF) evaluation code to this file later, although the exact FF definition must follow the paper's metric.
+
+---
+
+### 3.4 `assign.py` — Match drones to target points
+
+**Purpose:** Decide which drone should move to which target point.
+
+For example, suppose we have 100 drones and 100 target points. We must assign one target to each drone.
+
+A poor assignment may cause drones to travel unnecessarily long distances. We want to minimize the total travel distance.
+
+**What we will do:**
+
+1. Read the current positions of the drones.
+2. Read the target positions produced by the encoder.
+3. Calculate the distance between every drone and every target.
+4. Use the Hungarian algorithm to find the assignment with the minimum total distance.
+5. Return the target assigned to each drone.
+
+We can use SciPy:
+
+```python
+import numpy as np
+from scipy.spatial.distance import cdist
+from scipy.optimize import linear_sum_assignment
+
+def assign(starts, targets):
+    cost = cdist(starts, targets)
+
+    rows, cols = linear_sum_assignment(cost)
+
+    reordered_targets = np.empty_like(targets)
+    reordered_targets[rows] = targets[cols]
+
+    return reordered_targets
+```
+
+Here, `starts` and `targets` are arrays of 3D positions. The function assumes there are equal numbers of drones and targets.
+
+The Hungarian algorithm finds an optimal one-to-one assignment for the distance cost matrix. Its typical time complexity is `O(N^3)` for an `N × N` matrix.
+
+**Testing:** Run the assignment solver for 50, 100, 200, and 500 drones. Measure its runtime and compare the total travel distance against random assignments.
+
+**Done when:**
+
+- Every drone receives exactly one target.
+- No target is assigned to more than one drone.
+- The total assignment distance is no worse than a random assignment for the same inputs.
+- Runtime measurements are saved for a graph.
+
+**Important:** The assignment solver minimizes the initial travel distance. It does not guarantee that the drones will avoid collisions while moving.
+
+---
+
+### 3.5 `sim/swarm_env.py` — Drone swarm simulator
+
+**Purpose:** Create a simple virtual environment where we can test drone movement and train the controller without immediately using AirSim.
+
+Each drone will be represented as a moving point in 3D space.
+
+**What we will do:**
+
+1. Create `N` drones with starting positions and velocities.
+2. Give each drone a target position.
+3. Let the controller choose how each drone should move.
+4. Update positions over time.
+5. Check distances between drones to detect collisions.
+6. Calculate the reward and evaluation metrics.
+7. Stop the episode when the time limit is reached or another defined termination condition occurs.
+
+We will use Gymnasium-style environment methods, such as `reset()` and `step()`.
+
+**Environment design:**
+
+| Element | Definition |
+|---|---|
+| State | The drone's position, velocity, and nearby drones' information |
+| Action | Desired 3D velocity: `(vx, vy, vz)` |
+| Action limit | Each velocity component is limited to `[-v_max, v_max]` |
+| Reward | Rewards good formation progress and penalizes collisions |
+| Collision threshold | Two drones are considered in collision when their separation is below 1.5 m |
+| Episode duration | Up to 120 seconds of simulated time |
+
+The state can include the positions and velocities of neighbouring drones within a chosen radius `r`.
+
+The basic reward described in the plan is:
+
+\[
+r_t=\alpha R_{\text{fid}}-\beta I_{\text{collision}}
+\]
+
+Where:
+
+- `R_fid` = reward for improving formation fidelity
+- `I_collision` = 1 if a collision occurs, otherwise 0
+- `alpha, beta` = weights controlling the importance of each term
+
+We should define the fidelity reward precisely. For example, it could reward drones for moving closer to their assigned targets.
+
+**Metrics to record:**
+
+- **FF — Formation Fidelity:** Measures how closely the final drone arrangement matches the desired image.
+- **CR — Collision Rate:** Measures the number of collisions, reported per 100 drones according to the chosen evaluation protocol.
+- **CT — Convergence Time:** Time required for at least 95% of drones to reach within 0.5 m of their assigned targets.
+
+The precise metric formulas should be fixed before comparing methods.
+
+**Done when:** A simple scripted controller moves drones toward their targets, the environment detects collisions, and FF, CR, and CT are calculated and printed.
+
+---
+
+### 3.6 `sim/orca.py` — Collision-avoidance system
+
+**Purpose:** Prevent drones from colliding while they travel to their targets.
+
+Even if every drone has a different target, two drones may follow crossing paths. We need a safety system to reduce this risk.
+
+We will use **ORCA (Optimal Reciprocal Collision Avoidance)**.
+
+**How it works:**
+
+1. The controller suggests a velocity for each drone.
+2. ORCA checks the predicted movement of nearby drones.
+3. It calculates safer velocities that avoid predicted collisions.
+4. The simulator applies the filtered velocities.
+5. The drones continue moving toward their targets.
+
+The basic idea is that the controller decides where the drone wants to go, while ORCA helps keep its movement safe.
+
+**What we will do:**
+
+- First, investigate whether an available ORCA library supports 3D motion.
+- Many commonly used RVO2 implementations focus on 2D motion, so we must not assume they directly support 3D.
+- If no suitable library is available, implement or adapt a 3D velocity-obstacle method with an appropriate optimization solver.
+- Include minimum separation constraints and handle drones moving at different speeds.
+
+**Baselines:** This module also helps us implement comparison methods:
+
+- **ORCA-Only:** Drones move toward targets using a simple controller, with ORCA handling collision avoidance.
+- **Random + ORCA:** Drones use random desired movements, filtered through ORCA.
+
+**Done when:** Stress tests with many drones on crossing paths show whether the safety layer prevents collisions. We can start with 200 drones and record the results.
+
+**Important:** Zero collisions in one test does not prove that the system is always collision-free. We must test many starting positions, targets, speeds, and random seeds. Safety also depends on the model, constraints, and physical assumptions.
+
+---
+
+### 3.7 `train_encoder.py` — Train the formation encoder
+
+**Purpose:** Teach the encoder to convert images into useful 3D target points.
+
+This script connects the dataset, encoder, and Chamfer loss.
+
+**What we will do:**
+
+1. Load the dataset saved by `make_dataset.py`.
+2. Create the `FormationEncoder` model.
+3. Train the model using the training set.
+4. Use Adam as the optimizer.
+5. Calculate Chamfer distance between predicted and ground-truth points.
+6. Evaluate the model on the validation set after each epoch.
+7. Save the best model checkpoint.
+8. Plot training and validation losses.
+9. Display predicted point clouds beside their ground-truth point clouds.
+
+An epoch means one complete pass through the training dataset.
+
+**Important:** The training loss should generally decrease, but a falling loss alone does not prove that the model is learning correctly. We should also inspect predicted shapes and test the model on images it has not seen during training.
+
+**Done when:**
+
+- The model completes training without errors.
+- Training and validation losses are recorded.
+- The best checkpoint is saved.
+- Predicted point clouds resemble the expected shapes.
+
+---
+
+### 3.8 `train_qmix.py` — Train the multi-drone controller
+
+**Purpose:** Train the drone swarm to move toward its target points while working together and avoiding collisions.
+
+We plan to use **QMIX**, a multi-agent reinforcement learning method.
+
+In MARL, multiple agents learn how to act in an environment. Here, each drone is an agent.
+
+**How QMIX works:**
+
+1. Each drone has its own Q-network that estimates the value of possible actions.
+2. A mixing network combines the individual Q-values into a joint value called `Q_tot`.
+3. During training, the system uses information from the whole swarm.
+4. During execution, each drone chooses actions using its own available observations and learned policy.
+
+This is known as centralized training with decentralized execution.
+
+**What we will implement:**
+
+- A shared or per-agent Q-network.
+- A monotonic mixing network, commonly implemented using hypernetworks.
+- A replay buffer to store past experiences.
+- Epsilon-greedy exploration, which sometimes selects random actions.
+- Target networks to stabilize learning.
+- Training loops that interact with `swarm_env.py`.
+- ORCA filtering to adjust the chosen actions for safety.
+
+**Important design issue: QMIX uses discrete actions**
+
+Standard QMIX is designed for discrete action spaces. However, the proposed drone controller uses continuous 3D velocities.
+
+We must choose one of these approaches before implementation:
+
+**Option A — Use QMIX with discrete actions**
+
+Define a small set of possible velocity commands, such as:
+
+- Move in the positive or negative X direction.
+- Move in the positive or negative Y direction.
+- Move in the positive or negative Z direction.
+- Hold position.
+
+These actions can be extended to include diagonal movements, but too many combinations increase the action space.
+
+**Option B — Use a continuous-action MARL method**
+
+Use a method such as MAPPO that can support continuous actions. This may be more natural for controlling drone velocities.
+
+If we select Option B, the research paper and implementation must be updated to use MAPPO rather than QMIX.
+
+Starting from an existing framework such as PyMARL2 or EPyMARL can save time, but we must check its supported algorithms, action spaces, and environment interfaces.
+
+**Done when:** The trained controller is evaluated against the ORCA-Only baseline using the same environment and test scenarios. We should compare formation quality, convergence time, and collisions rather than relying on formation fidelity alone.
+
+---
+
+## 4. Suggested build order
+
+We should build and test the project one stage at a time. This makes errors easier to find.
+
+1. **Create the dataset.** Implement `data/make_dataset.py`. Generate sample images and their corresponding 3D point clouds.
+2. **Build the encoder and loss.** Implement `models/encoder.py` and `losses.py`. Check output shapes and test Chamfer distance.
+3. **Train the encoder.** Implement `train_encoder.py`. Check whether the predicted point clouds match the input shapes.
+4. **Implement target assignment.** Implement `assign.py`. Test the Hungarian algorithm and measure its runtime.
+5. **Build the simulator.** Implement `sim/swarm_env.py`. Start with a small swarm and a simple controller that flies directly toward targets.
+6. **Add collision avoidance.** Implement `sim/orca.py`. Test crossing paths and increase the swarm size gradually.
+7. **Train the MARL controller.** Implement `train_qmix.py` after choosing discrete-action QMIX or a suitable continuous-action alternative.
+8. **Evaluate the results.** Compare the proposed method with baseline methods and run ablation experiments.
+9. **Integrate AirSim.** Connect the completed system to AirSim v1.8 for more realistic simulation and final validation.
+
+**Recommended approach:** Start with 10–20 simulated drones to debug the system. Then test with 50, 100, and 200 drones. This is easier than trying to train and debug the complete system with 200 drones from the beginning.
+
+---
+
+## 5. Planned additions
+
+After the main files work, we can add more modules.
+
+| File/folder | Purpose |
+|---|---|
+| `evaluate.py` | Run the experiments and generate result tables and graphs. |
+| `baselines/` | Store comparison methods such as A*-Grid, ORCA-Only, and Random + ORCA. |
+| `airsim_bridge.py` | Connect the controller to AirSim and send commands to simulated drones. |
+| `tests/` | Store automated tests for losses, assignment, collision detection, and other important functions. |
+
+### `evaluate.py`
+
+This script will run the experiments and collect the results.
+
+It should measure:
+
+- Formation fidelity (FF).
+- Collision rate (CR).
+- Convergence time (CT).
+- Runtime and computational cost.
+- Performance for different numbers of drones.
+
+It can generate the tables and graphs needed for the research paper, including results similar to Tables I and II if those tables are specified in the original paper.
+
+**Important:** The results must come from actual experiments. We should not fill research tables with estimated or invented values.
+
+### `baselines/`
+
+A baseline is a simpler method used for comparison.
+
+We plan to compare our approach with:
+
+- **A*-Grid:** Uses a grid-based path planner to find paths.
+- **ORCA-Only:** Uses a simple target-seeking controller with ORCA safety filtering.
+- **Random + ORCA:** Uses random desired velocities with ORCA filtering.
+- **Proposed method:** Uses the learned controller with the same safety requirements.
+
+All methods should use comparable initial positions, targets, drone limits, and evaluation conditions.
+
+### `airsim_bridge.py`
+
+This module connects our custom simulator or controller to AirSim.
+
+It will handle tasks such as:
+
+1. Reading drone states from AirSim.
+2. Sending movement commands to the simulated drones.
+3. Updating their positions.
+4. Checking whether the drones reach their targets.
+5. Recording experiment results.
+
+The exact interface depends on the AirSim version and the control commands supported by the selected vehicle model.
+
+### `tests/`
+
+Automated tests will help us catch errors early.
+
+Examples:
+
+- Chamfer distance is approximately zero for identical point clouds.
+- Assignment produces a valid one-to-one matching.
+- The collision detector identifies two drones that are too close.
+- The simulator updates drone positions correctly.
+- The encoder produces the correct output shape.
+
+---
+
+## 6. Contributing
+
+If several people are working on the project, we should divide the work clearly.
+
+1. **Choose a module.** Select one file or a small group of closely related files.
+2. **Create an issue.** Explain which part you will implement.
+3. **Keep changes small.** Each pull request should focus on one module or feature.
+4. **Test the changes.** Make sure the code works before merging it.
+5. **Document differences.** If your implementation differs from the paper, explain what changed and why.
+6. **Record experiment settings.** Save the random seed, number of drones, dataset version, model settings, and evaluation conditions.
+
+This makes it easier for other team members to understand, test, and reproduce the work.
+
+---
+
+## 7. Reference papers and methods
+
+The implementation uses ideas from the following research areas.
+
+| Reference | How it is used |
+|---|---|
+| **QMIX — Rashid et al. (2018)** | Combines individual agents' Q-values for cooperative multi-agent learning. |
+| **ORCA — van den Berg et al. (2011)** | Provides a method for reciprocal collision avoidance. |
+| **ResNet — He et al. (2016)** | Provides a CNN architecture for extracting image features. |
+| **Hungarian algorithm — Kuhn (1955)** | Finds a minimum-cost matching between drones and target points. |
+| **AtlasNet** | Provides ideas for generating 3D point clouds from learned representations. |
+| **FoldingNet** | Provides another approach to point-cloud generation. |
+
+These references support different parts of the system. They do not, by themselves, prove that the complete drone swarm pipeline will work as intended.
+
+---
+
+## Final implementation notes
+
+Before treating this as a faithful reproduction of the paper, we should verify a few important details.
+
+- **Dataset generation:** Our image-to-3D lifting method is a practical starting point, but it differs from generating 3D clouds and projecting them into 2D.
+- **Encoder output:** A ResNet-50 with a fully connected head can produce the required number of points, but it does not automatically guarantee good point-cloud geometry.
+- **Point ordering:** Chamfer distance handles unordered point clouds, which is useful for learning formations.
+- **Target assignment:** The Hungarian algorithm minimizes total assignment distance, not collision risk.
+- **Collision avoidance:** A 2D ORCA implementation cannot simply be assumed to provide 3D safety.
+- **Reinforcement learning:** We must make the action space consistent with the chosen MARL algorithm.
+- **Physical safety:** A collision-free result in a simplified simulator does not guarantee safe real-world flight. Real drones require additional checks for acceleration, braking distance, localization errors, communication delays, battery limits, and emergency stopping.
+
+The best first milestone is a complete small-scale simulation: **input image → 3D target points → drone assignment → simulated movement → collision checking → final formation metrics.** Once that works reliably, we can add reinforcement learning and then validate the system in AirSim.

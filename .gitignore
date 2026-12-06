@@ -1,0 +1,22 @@
+# environment / caches
+.venv/
+venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.DS_Store
+
+# generated data (recreate with data/make_dataset.py)
+data/processed/
+data/smoke/
+
+# model checkpoints: big ones stay out of git (GitHub rejects files over 100 MB)
+runs/**/*.pt
+# ...except the small QMIX controller used by the website
+!runs/qmix_orca_long/final.pt
+
+# logs and scratch
+*.log
+runs_smoke.log
+runs/smoke/
+runs/encoder/

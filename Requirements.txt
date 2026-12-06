@@ -1,0 +1,11 @@
+numpy
+scipy
+numba
+matplotlib
+opencv-python
+pillow
+torch
+torchvision
+fastapi
+uvicorn
+python-multipart
