@@ -158,9 +158,13 @@ Read these before quoting numbers from the paper.
 
 ![Drones in flight](docs/images/start_to_fly.png)
 
-**3. The formation is complete.** The pink dots (Targets: On) show where each drone was meant to end up.
+**3. The formation is complete.** The pink dots (if Targets=On is set, here Target point is not shown) show where each drone was meant to end up.
 
 ![Final formation](docs/images/result.png)
+
+**4. The drone movement.** 
+
+![Movement of Drones from initial to target positions](docs/videos/drone_swarm.mp4)
 
 ## Contributing
 
