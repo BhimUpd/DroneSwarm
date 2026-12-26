@@ -14,7 +14,10 @@ Setup (read before comparing with the paper):
   * FF is always measured against the GROUND-TRUTH formation (squared Chamfer, normalized, lower is better).
   * QMIX / IQL were trained on 16 drones only and are run unchanged on 50 / 100 / 200.
   * Table II "No encoder (Poisson)": targets are Poisson-disk samples of the image mask with no depth.
+  * Table III (--encoder): targets from the trained encoder, N = 100, hybrid controller.
   * Paper CT shows "-" or ">90" where it did not report a usable time.
+  * "Ours" = QMIX alone + ORCA. "QMIX+handoff" / "Full model + handoff" = the website mode (pipeline.HybridPolicy):
+    QMIX flies, the scripted controller takes over within 15 m of the target.
 """
 import argparse
 import json
@@ -29,6 +32,7 @@ from baselines.astar_grid import AStarGridPolicy  # noqa: E402
 from data.make_dataset import make_sample  # noqa: E402
 from sim.orca import ORCA3D  # noqa: E402
 from sim.swarm_env import SwarmEnv, chamfer_np, run_episode  # noqa: E402
+from pipeline import HybridPolicy  # noqa: E402
 from train_qmix import QMIXPolicy, load_agent  # noqa: E402
 
 EXTENT = {50: 35.0, 100: 50.0, 200: 71.0}
@@ -92,7 +96,10 @@ def run_config(n, forms, policy_fn, orca, assignment="hungarian", targets="gt"):
     env = SwarmEnv(n_agents=n, extent=EXTENT[n], safety_filter=ORCA3D(v_max=5.0) if orca else None, seed=0)
     rows = []
     for e, (img, gt, _) in enumerate(forms):
-        tg = gt if targets == "gt" else poisson_targets(img, n, np.random.default_rng(e))
+        if isinstance(targets, (list, tuple)):          # precomputed targets, one array per episode
+            tg = targets[e]
+        else:
+            tg = gt if targets == "gt" else poisson_targets(img, n, np.random.default_rng(e))
         m, _ = run_episode(env, policy_fn(), tg, seed=e, assignment=assignment)
         m["FF_gt"] = ff_vs_gt(env, gt)
         rows.append(m)
@@ -100,7 +107,12 @@ def run_config(n, forms, policy_fn, orca, assignment="hungarian", targets="gt"):
     return {"FF": float(np.mean([m["FF_gt"] for m in rows])), "FF_std": float(np.std([m["FF_gt"] for m in rows])),
             "CR": float(np.mean([m["CR"] for m in rows])), "CR_std": float(np.std([m["CR"] for m in rows])),
             "CT": float(np.mean(conv)) if conv else float("nan"), "converged": len(conv), "episodes": len(rows),
-            "min_sep": float(min(m["min_separation"] for m in rows))}
+            "min_sep": float(min(m["min_separation"] for m in rows)),
+            "unavoidable": float(np.mean([m.get("n_unavoidable_pairs", 0) for m in rows]))}
+
+
+def fp(x, d):
+    return "-" if x != x else f"{x:.{d}f}"
 
 
 def fmt_ct(r):
@@ -118,13 +130,14 @@ def table1(args, agent):
                    ("ORCA-Only", dict(policy_fn=lambda: "scripted", orca=True)),
                    ("Rand + ORCA", dict(policy_fn=lambda: "scripted", orca=True, assignment="random"))]
         if agent is not None:
-            methods.append(("Ours", dict(policy_fn=lambda: QMIXPolicy(agent), orca=True)))
+            methods.append(("Ours", dict(policy_fn=lambda: QMIXPolicy(agent), orca=True)))                 # QMIX alone + ORCA
+            methods.append(("QMIX+handoff", dict(policy_fn=lambda: HybridPolicy(QMIXPolicy(agent)), orca=True)))  # website mode
         for name, kw in methods:
             t0 = time.time()
             r = run_config(n, forms, **kw)
             rows[f"{name}|{n}"] = r
-            p = PAPER_T1[(name, n)]
-            md.append(f"| {name} | {n} | {r['FF']:.4f} | {r['CR']:.1f} | {fmt_ct(r)} | {p[0]:.4f} | {p[1]:.1f} | {p[2]} |")
+            p = PAPER_T1.get((name, n), (float('nan'), float('nan'), '-'))
+            md.append(f"| {name} | {n} | {r['FF']:.4f} | {r['CR']:.1f} | {fmt_ct(r)} | {fp(p[0], 4)} | {fp(p[1], 1)} | {p[2]} |")
             print(f"[T1] {name:12s} N={n:3d}  FF {r['FF']:.4f}  CR {r['CR']:7.1f}  CT {fmt_ct(r):14s} ({time.time() - t0:.0f}s)", flush=True)
     return rows, md
 
@@ -135,20 +148,55 @@ def table2(args, agent, iql):
     variants = [("No encoder (Poisson)", dict(policy_fn=lambda: QMIXPolicy(agent), orca=True, targets="poisson") if agent else None),
                 ("No ORCA (MARL only)", dict(policy_fn=lambda: QMIXPolicy(agent), orca=False) if agent else None),
                 ("IQL instead of QMIX", dict(policy_fn=lambda: QMIXPolicy(iql), orca=True) if iql else None),
-                ("Full model", dict(policy_fn=lambda: QMIXPolicy(agent), orca=True) if agent else None)]
+                ("Full model", dict(policy_fn=lambda: QMIXPolicy(agent), orca=True) if agent else None),
+                ("No encoder (Poisson) + handoff", dict(policy_fn=lambda: HybridPolicy(QMIXPolicy(agent)), orca=True, targets="poisson") if agent else None),
+                ("Full model + handoff", dict(policy_fn=lambda: HybridPolicy(QMIXPolicy(agent)), orca=True) if agent else None)]
     rows = {}
     md = ["| Variant (N = 100) | FF↓ ours | CR↓ ours | CT s ours (converged) | FF paper | CR paper | CT paper |",
           "|---|---|---|---|---|---|---|"]
     for name, kw in variants:
-        p = PAPER_T2[name]
+        p = PAPER_T2.get(name, (float('nan'), float('nan'), '-'))
         if kw is None:
             md.append(f"| {name} | not run | not run | not run | {p[0]:.4f} | {p[1]:.2f} | {p[2]} |")
             continue
         t0 = time.time()
         r = run_config(n, forms, **kw)
         rows[name] = r
-        md.append(f"| {name} | {r['FF']:.4f} | {r['CR']:.1f} | {fmt_ct(r)} | {p[0]:.4f} | {p[1]:.2f} | {p[2]} |")
+        md.append(f"| {name} | {r['FF']:.4f} | {r['CR']:.1f} | {fmt_ct(r)} | {fp(p[0], 4)} | {fp(p[1], 2)} | {p[2]} |")
         print(f"[T2] {name:22s} FF {r['FF']:.4f}  CR {r['CR']:7.1f}  CT {fmt_ct(r):14s} ({time.time() - t0:.0f}s)", flush=True)
+    return rows, md
+
+
+def table3(args, agent):
+    """Does the TRAINED encoder give usable targets? N = 100, hybrid controller, FF measured against the ground truth."""
+    import torch
+    from models.encoder import FormationEncoder
+    from train_encoder import MEAN, STD
+    ck = torch.load(args.encoder, map_location="cpu")
+    net = FormationEncoder(int(ck["n_points"]), pretrained=False)
+    net.load_state_dict(ck["model"])
+    net.eval()
+    n = 100
+    forms = []
+    for e in range(args.episodes):                       # 224 px images, the size the encoder was trained on
+        img, pts, name = make_sample(e % 5, 224, n, 0.4, np.random.default_rng(1000 + 17 * e + n))
+        forms.append((img, pts, name))
+    enc = []
+    for img, gt, _ in forms:
+        x = ((torch.from_numpy(img).permute(2, 0, 1).float() / 255.0 - MEAN) / STD)[None]
+        with torch.no_grad():
+            enc.append(net(x)[0].numpy())
+    cd = float(np.mean([chamfer_np(p, g) for p, (_, g, _) in zip(enc, forms)]))
+    policy = lambda: HybridPolicy(QMIXPolicy(agent)) if agent else "scripted"
+    rows, md = {}, ["| Targets (N = 100, hybrid controller) | FF↓ | CR↓ | CT s (converged) | unavoidable pairs (mean) |", "|---|---|---|---|---|"]
+    for name, tg in [("Ground truth (oracle)", "gt"), ("Trained encoder", enc), ("Poisson, flat (no encoder)", "poisson")]:
+        r = run_config(n, forms, policy, True, targets=tg)
+        rows[name] = r
+        md.append(f"| {name} | {r['FF']:.4f} | {r['CR']:.1f} | {fmt_ct(r)} | {r['unavoidable']:.1f} |")
+        print(f"[T3] {name:28s} FF {r['FF']:.4f}  CR {r['CR']:.1f}  CT {fmt_ct(r)}", flush=True)
+    md.append("")
+    md.append(f"Encoder targets vs ground truth before any flight: mean squared Chamfer {cd:.4f} (normalized units).")
+    rows["encoder_target_chamfer"] = cd
     return rows, md
 
 
@@ -158,7 +206,8 @@ def main():
     ap.add_argument("--iql", default="")
     ap.add_argument("--episodes", type=int, default=10)
     ap.add_argument("--sizes", type=int, nargs="+", default=[50, 100, 200])
-    ap.add_argument("--tables", choices=["1", "2", "both"], default="both")
+    ap.add_argument("--tables", choices=["1", "2", "3", "both"], default="both")
+    ap.add_argument("--encoder", default="", help="encoder checkpoint (runs/encoder/best.pt); enables Table III with --tables 3 or both")
     ap.add_argument("--out", default="runs/eval")
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
@@ -174,6 +223,10 @@ def main():
         r2, md2 = table2(args, agent, iql)
         results["table2"] = r2
         text += ["## Table II: ablation (N = 100)", ""] + md2 + [""]
+    if args.tables in ("3", "both") and args.encoder and os.path.exists(args.encoder):
+        r3, md3 = table3(args, agent)
+        results["table3"] = r3
+        text += ["## Table III: trained encoder vs oracle targets (N = 100)", ""] + md3 + [""]
     text += [f"*{args.episodes} episodes per cell, our simulator, oracle encoder; see the header of evaluate.py for setup and caveats.*"]
     with open(os.path.join(args.out, "tables.md"), "w") as f:
         f.write("\n".join(text) + "\n")

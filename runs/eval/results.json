@@ -1,0 +1,70 @@
+{
+ "table2": {
+  "No encoder (Poisson)": {
+   "FF": 0.19731886987818267,
+   "FF_std": 0.034458952853338484,
+   "CR": 0.0,
+   "CR_std": 0.0,
+   "CT": NaN,
+   "converged": 0,
+   "episodes": 10,
+   "min_sep": 1.9002282670505297,
+   "unavoidable": 22.0
+  },
+  "No ORCA (MARL only)": {
+   "FF": 0.08428313300433429,
+   "FF_std": 0.01152980081085527,
+   "CR": 967.8,
+   "CR_std": 220.17711052695736,
+   "CT": NaN,
+   "converged": 0,
+   "episodes": 10,
+   "min_sep": 0.018633729259888904,
+   "unavoidable": 3.4
+  },
+  "IQL instead of QMIX": {
+   "FF": 0.05557266977684192,
+   "FF_std": 0.008546446605225475,
+   "CR": 0.0,
+   "CR_std": 0.0,
+   "CT": NaN,
+   "converged": 0,
+   "episodes": 10,
+   "min_sep": 1.689644750948385,
+   "unavoidable": 3.4
+  },
+  "Full model": {
+   "FF": 0.13503184036213017,
+   "FF_std": 0.01473122845013834,
+   "CR": 0.0,
+   "CR_std": 0.0,
+   "CT": NaN,
+   "converged": 0,
+   "episodes": 10,
+   "min_sep": 1.9001413318266873,
+   "unavoidable": 3.4
+  },
+  "No encoder (Poisson) + handoff": {
+   "FF": 0.08635459646829176,
+   "FF_std": 0.02702488398520965,
+   "CR": 0.0,
+   "CR_std": 0.0,
+   "CT": 34.33333333333345,
+   "converged": 6,
+   "episodes": 10,
+   "min_sep": 1.5230162283639608,
+   "unavoidable": 22.0
+  },
+  "Full model + handoff": {
+   "FF": 0.00050585358412468,
+   "FF_std": 0.0005612502789177858,
+   "CR": 0.0,
+   "CR_std": 0.0,
+   "CT": 15.711111111111087,
+   "converged": 9,
+   "episodes": 10,
+   "min_sep": 1.8505050587075815,
+   "unavoidable": 3.4
+  }
+ }
+}

@@ -1,47 +1,30 @@
-"""
-losses.py: Chamfer distance (training loss, Eq. 1) and a formation-fidelity metric.
+#here we will calculate the chamfer distance and formation fidelity
 
-All functions take point clouds shaped (B, N, 3) or (N, 3).
-"""
+#chamfer distance is a metric used to measure the similarity between two point clouds. It calculates the average distance from each point in one point cloud to its nearest neighbor in the other point cloud, and vice versa.
+#Here 2 directional distance is calculated and averaged to get the final chamfer distance
+
+#Formation fidelity is a metric used to evaluate how well a predicted formation of points matches a ground truth formation.
+#It is calculated by measing the distance between
+# 1. Each point in the predicted formation and its nearest neighbor in the ground truth formation (recall)
+# 2. Each point in the ground truth formation and its nearest neighbor in the predicted formation (precision)
+#Note : here we use custom defination for formation fedility
 import torch
 
-
 def _pairwise_sq_dist(a, b):
-    """a: (B, N, 3), b: (B, M, 3) -> (B, N, M) squared distances."""
-    # exact mode: the default matmul trick leaves ~1e-8 error, so chamfer(x, x) != 0
-    return torch.cdist(a, b, compute_mode="donot_use_mm_for_euclid_dist") ** 2
-
+    return torch.cdist(a, b, compute_mode="donot_use_mm_for_euclid_dist")**2
 
 def chamfer(pred, gt, reduce=True):
-    """
-    Symmetric Chamfer distance (squared).
-
-    For every predicted point, take the squared distance to its nearest
-    ground-truth point, and vice versa, then average both directions.
-    Point order does not matter.
-
-    Returns a scalar (mean over batch) or a (B,) tensor if reduce=False.
-    """
     if pred.dim() == 2:
-        pred, gt = pred.unsqueeze(0), gt.unsqueeze(0)
-    d = _pairwise_sq_dist(pred, gt)                    # (B, N, M)
-    per_sample = d.min(2).values.mean(1) + d.min(1).values.mean(1)
-    return per_sample.mean() if reduce else per_sample
-
+        pred, gt = pred.unsqueeze(0), gt.unsqueeze(0) #Adding a dimension for batch_size
+    d = _pairwise_sq_dist(pred, gt)
+    per_sample = (d.min(2).values.mean(1) + d.min(1).values.mean(1))
+    return per_sample.mean() if reduce else per_sample #if reduce=True, average of batch is returned otherwise not
 
 @torch.no_grad()
 def formation_fidelity(pred, gt, threshold=0.05):
-    """
-    Simple formation-fidelity score in [0, 1], per sample.
-
-    Fraction of ground-truth points that have a predicted point within
-    `threshold` (in normalized units), averaged with the same fraction in the
-    other direction. 1.0 means a perfect match. This is our own definition;
-    if the paper's FF is defined differently, update it here and note it.
-    """
     if pred.dim() == 2:
         pred, gt = pred.unsqueeze(0), gt.unsqueeze(0)
-    d = torch.cdist(pred, gt)                          # (B, N, M)
-    recall = (d.min(1).values < threshold).float().mean(1)
-    precision = (d.min(2).values < threshold).float().mean(1)
-    return 0.5 * (recall + precision)
+    d = torch.cdist(pred, gt)
+    recall = (d.min(1).values < threshold).float().mean(1) # It is the fraction of points in the predicted formation that are within the threshold distance of any point in the ground truth formation.
+    precision = (d.min(2).values < threshold).float().mean(1) # It is the fraction of points in the ground truth formation that are within the threshold distance of any point in the predicted formation.
+    return 0.5*(recall + precision)
